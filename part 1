@@ -1,0 +1,75 @@
+name: Render Part 1
+on:
+  workflow_dispatch:
+    inputs:
+      test:
+        description: "Quick test (3 short chunks only)"
+        type: boolean
+        default: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.p.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: p
+        run: |
+          M=$(python3 plan.py)
+          if [ "${{ inputs.test }}" = "true" ]; then
+            M=$(echo "$M" | python3 -c "import json,sys; j=json.load(sys.stdin)['include']; t=[next(x for x in j if x['id'].startswith(p)) for p in ('0-','1-','2-')]; [x.update(end=x['start']+10) for x in t]; print(json.dumps({'include':t}))")
+          fi
+          echo "matrix=$M" >> "$GITHUB_OUTPUT"
+
+  render:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q ffmpeg fonts-dejavu-core libxrender1 libxi6 libxxf86vm1 libxfixes3 libxkbcommon0 libsm6 libxext6 libgl1 libegl1
+          pip install bpy==5.3.1 numpy==2.5.5 openexr==3.5.5 pillow==13.0.0 
+          sudo mkdir -p /home/claude
+          sudo ln -s "$GITHUB_WORKSPACE/law" /home/claude/law
+      - name: Render frames
+        run: |
+          cd /home/claude/${{ matrix.dir }}
+          python ${{ matrix.script }} range ${{ matrix.start }} ${{ matrix.end }} /tmp/frames | grep --line-buffered -E "^F |Error|Traceback"
+          test $(ls /tmp/frames/[0-9]*.jpg | wc -l) -eq $(( ${{ matrix.end }} - ${{ matrix.start }} ))
+      - name: Encode chunk
+        run: ffmpeg -loglevel error -framerate 30 -start_number ${{ matrix.start }} -i /tmp/frames/%05d.jpg -c:v libx264 -preset medium -crf 19 -pix_fmt yuv420p seg-${{ matrix.id }}.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: seg-${{ matrix.id }}
+          path: seg-${{ matrix.id }}.mp4
+          retention-days: 3
+
+  join:
+    needs: render
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: seg-*
+          merge-multiple: true
+          path: segs
+      - name: Join video and sound
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
+          for f in $(ls segs/seg-*.mp4 | sort); do echo "file '$PWD/$f'" >> list.txt; done
+          ffmpeg -loglevel error -f concat -safe 0 -i list.txt -i audio/part1.m4a -c:v copy -c:a copy -shortest -movflags +faststart Desert_Fire_Part1.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Desert_Fire_Part1
+          path: Desert_Fire_Part1.mp4
