@@ -1,0 +1,48 @@
+name: render
+on: workflow_dispatch
+jobs:
+  frames:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install Blender
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6 libgl1
+          pip install bpy==5.3.1 numpy
+      - name: Render
+        run: |
+          sudo mkdir -p /home/claude/doc && sudo chown -R "$USER" /home/claude
+          cp *.py /home/claude/doc/
+          cd /home/claude/doc && python render_gh.py ${{ matrix.shard }} 20
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frames-${{ matrix.shard }}
+          path: /home/claude/doc/out
+          retention-days: 1
+  video:
+    needs: frames
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: frames-*
+          merge-multiple: true
+          path: f
+      - run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          start=$(ls f | head -1 | sed 's/.jpg//')
+          ffmpeg -framerate 30 -start_number $((10#$start)) -i f/%05d.jpg -c:v libx264 -crf 18 -pix_fmt yuv420p part2_animation.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part2-video
+          path: part2_animation.mp4
+          retention-days: 3
